@@ -7,9 +7,7 @@ import EditModal from './EditModal.vue';
 import { useTypeStore } from '@/stores/useTypeStore';
 import { getRoleFromLocalStorage } from '@/utils/token';
 import {
-  groupOptions,
-  groupNameToEnum,
-  groupIdToName,
+  groupRecords,
   groupHasUnreadChangesById,
   loadAccessibleCompanyOptions,
   loadGroupOptions,
@@ -24,6 +22,20 @@ import FileDeleteModal from './FileDeleteModal.vue';
 import { companyNameToEnum, companyOptions } from '@/constants/companies';
 
 const selectedGroup = ref('');
+const selectedGroupPath = computed(() => {
+  const groupsById = new Map(groupRecords.value.map((group) => [String(group.id), group]));
+  const names = [];
+  const visited = new Set();
+  let group = groupsById.get(String(selectedGroup.value));
+
+  while (group && !visited.has(String(group.id))) {
+    visited.add(String(group.id));
+    names.push(group.name);
+    group = group.parent_id == null ? undefined : groupsById.get(String(group.parent_id));
+  }
+
+  return names.reverse().join(' / ');
+});
 const roles = ref(getRoleFromLocalStorage());
 const accessibleCompanyCodes = ref([]);
 
@@ -188,12 +200,15 @@ function handleVisibilityChange() {
 function getSidebarFileSearchGroups(files) {
   const groupsById = new Map();
 
+  const visibleNames = new Map(groupRecords.value
+    .filter((group) => group.company === selectedCompany.value)
+    .map((group) => [group.id, group.name]));
   files.forEach((file) => {
-    if (!file.group_id) return;
+    if (!visibleNames.has(file.group_id)) return;
 
     const group = groupsById.get(file.group_id) || {
       groupId: file.group_id,
-      groupName: groupIdToName.value[file.group_id] || '이름 없는 폴더',
+      groupName: visibleNames.get(file.group_id),
       matchCount: 0,
       fileNames: [],
     };
@@ -479,8 +494,7 @@ onUnmounted(() => {
     <FolderSidebar
       :companyOptions="accessibleCompanyOptions"
       :companyNameToEnum="companyNameToEnum"
-      :groupOptions="groupOptions"
-      :groupNameToEnum="groupNameToEnum"
+      :groups="groupRecords"
       :selectedCompany="selectedCompany"
       :selectedGroup="selectedGroup"
       :groupHasUnreadChangesById="groupHasUnreadChangesById"
@@ -498,7 +512,7 @@ onUnmounted(() => {
       <div class="flex shrink-0 items-center justify-between gap-4 border-b border-gray-200 bg-white px-6 py-4">
         <div class="min-w-0">
           <h1 class="truncate text-xl font-bold text-gray-800">
-            {{ selectedGroup ? groupIdToName[selectedGroup] : '폴더를 선택해주세요' }}
+            {{ selectedGroupPath || '폴더를 선택해주세요' }}
           </h1>
           <p class="mt-1 text-sm text-gray-400">
             {{ selectedCompany ? '왼쪽에서 폴더를 선택하면 업무파일을 확인할 수 있습니다.' : '회사를 먼저 선택해주세요.' }}

@@ -88,6 +88,8 @@ async function deleteGroup() {
         toast.error('권한이 없습니다');
       } else if (response.status === 404) {
         toast.error('그룹을 찾을 수 없습니다');
+      } else if (response.status === 409) {
+        toast.error('하위 폴더가 있는 폴더는 삭제할 수 없습니다.');
       } else {
         toast.error('그룹 삭제 실패');
       }

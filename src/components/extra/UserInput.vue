@@ -1,5 +1,12 @@
 <template>
-  <tr v-if="selectedCompany" class="border-b border-gray-200 bg-gray-50">
+  <tr
+    v-if="selectedCompany"
+    class="border-b border-gray-200"
+    :class="isDragging ? 'bg-blue-100' : 'bg-gray-50'"
+    @dragover="handleRowDragOver"
+    @dragleave="handleRowDragLeave"
+    @drop="handleFileDrop"
+  >
     <td class="w-[2%] px-4 py-2 text-left"></td>
     <td class="w-[8%] px-4 py-2 align-top">
       <Flatpickr
@@ -30,10 +37,8 @@
                 : 'border-gray-300 bg-white text-gray-500 hover:border-blue-400 hover:bg-blue-50',
             ]"
             title="문서, 이미지, 엑셀, 한글 파일을 드래그하거나 클릭해서 선택"
+            :disabled="isUploading"
             @click="openFilePicker"
-            @dragover.prevent="isDragging = true"
-            @dragleave.prevent="isDragging = false"
-            @drop.prevent="handleFileDrop"
           >
             <span class="min-w-0 truncate font-medium">
               {{ files.length ? `${files.length}개 파일 선택됨` : '파일 드래그 또는 클릭' }}
@@ -63,6 +68,7 @@
                 type="button"
                 class="shrink-0 rounded px-1.5 py-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
                 title="파일 제거"
+                :disabled="isUploading"
                 @click="removeFile(index)"
               >
                 삭제
@@ -128,7 +134,7 @@ import { useToast } from 'vue-toastification';
 import { useTypeStore } from '@/stores/useTypeStore';
 import { getRoleFromLocalStorage } from '@/utils/token';
 
-const roles = ref(getRoleFromLocalStorage());
+const roles = ref(getRoleFromLocalStorage() || []);
 
 const typeStroe = useTypeStore();
 
@@ -176,15 +182,29 @@ const toast = useToast();
 const isLocked = ref(false);
 const isDragging = ref(false);
 const isUploading = ref(false);
-const canUpload = computed(() => files.value.length > 0 && !isUploading.value);
+const canUpload = computed(() => Boolean(props.selectedGroupId) && files.value.length > 0 && !isUploading.value);
 
 function handleFileChange(e) {
-  addFiles(e.target.files);
+  if (!isUploading.value) addFiles(e.target.files);
+  e.target.value = '';
 }
 
 function handleFileDrop(e) {
   isDragging.value = false;
-  addFiles(e.dataTransfer.files);
+  if (!e.dataTransfer?.files.length) return;
+  e.preventDefault();
+  if (props.selectedGroupId && !isUploading.value) addFiles(e.dataTransfer.files);
+}
+
+function handleRowDragOver(event) {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+  isDragging.value = Boolean(props.selectedGroupId) && !isUploading.value;
+  event.dataTransfer.dropEffect = isDragging.value ? 'copy' : 'none';
+}
+
+function handleRowDragLeave(event) {
+  if (!event.currentTarget.contains(event.relatedTarget)) isDragging.value = false;
 }
 
 function openFilePicker() {
