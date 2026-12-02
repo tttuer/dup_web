@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
-import { ChevronRight, FileText, Folder, Plus, Search, X } from 'lucide-vue-next';
+import { ChevronRight, Ellipsis, FileText, Folder, FolderInput, FolderPlus, Pencil, Plus, Search, Trash2, UserPlus, X } from 'lucide-vue-next';
 import { authFetch } from '@/utils/authFetch';
 import { useToast } from 'vue-toastification';
 import GroupDelete from './GroupDelete.vue';
@@ -586,7 +586,7 @@ watch(
               v-for="group in filteredGroups"
               :key="group.id"
               class="group flex items-center rounded-md transition-colors"
-              :style="{ paddingInlineStart: `${Math.min(group.depth || 0, 10) * 12}px` }"
+              :style="{ paddingInlineStart: `${Math.min(group.depth || 0, 6) * 10}px` }"
               :class="[
                 isSameGroup(selectedGroup, group.id) ? 'bg-blue-50' : 'hover:bg-gray-100',
                 { 'ring-2 ring-inset ring-blue-500': highlightedDestination === String(group.id) },
@@ -610,7 +610,8 @@ watch(
               </button>
               <button
                 type="button"
-                class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm"
+                class="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left text-sm"
+                :title="folderPath(group)"
                 :class="isSameGroup(selectedGroup, group.id) ? 'font-semibold text-blue-700' : 'text-gray-600'"
                 @click="selectGroup(group)"
                 :draggable="Boolean(group.can_manage)"
@@ -629,26 +630,40 @@ watch(
                 ></span>
               </button>
 
-              <div
-                class="mr-2 flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100"
-                :class="{ 'opacity-100': isSameGroup(selectedGroup, group.id) }"
-                @click.stop
+              <button
+                type="button"
+                class="mr-1 shrink-0 rounded p-1 text-gray-500 hover:bg-gray-200 focus-visible:bg-gray-200"
+                :aria-label="`${group.name} 더보기`"
+                :popovertarget="`folder-menu-${group.id}`"
               >
-                <button v-if="group.can_create_child" type="button" class="px-1 text-xs" @click="openFolderAction('child', group)">하위 추가</button>
-                <button v-if="group.can_manage" type="button" class="px-1 text-xs" @click="openFolderAction('rename', group)">이름 변경</button>
-                <button v-if="group.can_manage" type="button" class="px-1 text-xs" @click="openFolderAction('move', group, group.parent_id == null && group.has_parent ? undefined : String(group.parent_id ?? ''))">이동</button>
-                <UserAuth
-                  :groupId="group.id"
-                  :groupName="group.name"
-                  :company="selectedCompany"
-                />
-                <GroupDelete
-                  :groupId="group.id"
-                  :groupName="group.name"
-                  :company="selectedCompany"
-                  @group-deleted="handleGroupDeleted"
-                />
-              </div>
+                <Ellipsis class="size-4" aria-hidden="true" />
+              </button>
+
+              <UserAuth :groupId="group.id" :groupName="group.name" :company="selectedCompany" v-slot="{ open: openPermissions }">
+                <GroupDelete :groupId="group.id" :groupName="group.name" :company="selectedCompany" @group-deleted="handleGroupDeleted" v-slot="{ open: openDelete }">
+                  <div
+                    :id="`folder-menu-${group.id}`"
+                    popover
+                    class="folder-menu w-44 rounded-md border border-gray-200 bg-white p-1 text-sm text-gray-700 shadow-lg"
+                  >
+                    <button v-if="group.can_create_child" type="button" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openFolderAction('child', group)">
+                      <FolderPlus aria-hidden="true" /> 하위 폴더 추가
+                    </button>
+                    <button v-if="group.can_manage" type="button" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openFolderAction('rename', group)">
+                      <Pencil aria-hidden="true" /> 이름 변경
+                    </button>
+                    <button v-if="group.can_manage" type="button" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openFolderAction('move', group, group.parent_id == null && group.has_parent ? undefined : String(group.parent_id ?? ''))">
+                      <FolderInput aria-hidden="true" /> 이동
+                    </button>
+                    <button type="button" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openPermissions">
+                      <UserPlus aria-hidden="true" /> 권한 수정
+                    </button>
+                    <button type="button" class="text-red-700" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openDelete">
+                      <Trash2 aria-hidden="true" /> 삭제
+                    </button>
+                  </div>
+                </GroupDelete>
+              </UserAuth>
             </div>
           </div>
         </section>
@@ -701,3 +716,31 @@ watch(
     ></div>
   </aside>
 </template>
+
+<style scoped>
+.folder-menu {
+  inset: auto;
+  margin: 0;
+  position-area: block-end span-inline-start;
+  position-try-fallbacks: flip-block, flip-inline;
+}
+
+.folder-menu button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: 0.25rem;
+  padding: 0.375rem 0.5rem;
+}
+
+.folder-menu button:is(:hover, :focus-visible) {
+  background: var(--color-gray-100);
+}
+
+.folder-menu svg {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+}
+</style>
