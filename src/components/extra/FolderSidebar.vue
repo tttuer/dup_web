@@ -1,6 +1,6 @@
 <script setup>
-import { computed, onUnmounted, ref, watch } from 'vue';
-import { FileText, Folder, Plus, Search, X } from 'lucide-vue-next';
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
+import { ChevronRight, Ellipsis, FileText, Folder, FolderInput, FolderPlus, Pencil, Plus, Search, Trash2, UserPlus, X } from 'lucide-vue-next';
 import { authFetch } from '@/utils/authFetch';
 import { useToast } from 'vue-toastification';
 import GroupDelete from './GroupDelete.vue';
@@ -18,12 +18,8 @@ const props = defineProps({
     type: Object,
     required: true,
   },
-  groupOptions: {
+  groups: {
     type: Array,
-    required: true,
-  },
-  groupNameToEnum: {
-    type: Object,
     required: true,
   },
   selectedCompany: {
@@ -67,6 +63,13 @@ const isCreating = ref(false);
 const sidebarWidth = ref(288);
 const sidebarRef = ref(null);
 const recentGroupsByCompany = ref(loadRecentGroups());
+const expandedIds = ref(new Set());
+const folderAction = ref(null);
+const folderActionValue = ref('');
+const folderActionError = ref('');
+const folderActionBusy = ref(false);
+const draggedFolder = ref(null);
+const highlightedDestination = ref(null);
 let isResizing = false;
 
 const companyEntries = computed(() => {
@@ -76,22 +79,176 @@ const companyEntries = computed(() => {
   }));
 });
 
-const groups = computed(() => {
-  return props.groupOptions.map((name) => ({
-    name,
-    id: props.groupNameToEnum[name],
-  }));
+const groups = computed(() => props.groups.filter((group) => group.company === props.selectedCompany));
+const groupsById = computed(() => new Map(groups.value.map((group) => [String(group.id), group])));
+
+function ancestors(group) {
+  const parents = [];
+  const visited = new Set([String(group.id)]);
+  let parent = groupsById.value.get(String(group.parent_id));
+  while (parent && !visited.has(String(parent.id))) {
+    visited.add(String(parent.id));
+    parents.unshift(parent);
+    parent = groupsById.value.get(String(parent.parent_id));
+  }
+  return parents;
+}
+
+function folderPath(group) {
+  return [...ancestors(group), group].map(({ name }) => name).join(' › ');
+}
+
+const moveTargets = computed(() => {
+  const source = folderAction.value?.group;
+  if (!source) return [];
+  return treeRows(true).filter((group) =>
+    group.can_create_child &&
+    !isSameGroup(group.id, source.id) &&
+    !ancestors(group).some((parent) => isSameGroup(parent.id, source.id)),
+  );
 });
 
-const selectedGroupName = computed(() => {
-  return groups.value.find((group) => isSameGroup(group.id, props.selectedGroup))?.name || '';
+const movePath = computed(() => {
+  if (folderAction.value?.kind !== 'move' || folderActionValue.value === undefined) return '';
+  const parent = groupsById.value.get(folderActionValue.value);
+  return [parent ? folderPath(parent) : '회사 최상위', folderAction.value.group.name].join(' › ');
 });
+
+function openFolderAction(kind, group, parentId) {
+  folderAction.value = { kind, group, company: props.selectedCompany };
+  folderActionValue.value = kind === 'rename' ? group.name : kind === 'child' ? '' : parentId;
+  folderActionError.value = '';
+  nextTick(() => document.getElementById('folder-action-value')?.focus());
+}
+
+function startFolderDrag(event, group) {
+  draggedFolder.value = group;
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('application/x-work-folder', String(group.id));
+}
+
+function endFolderDrag() {
+  draggedFolder.value = null;
+  highlightedDestination.value = null;
+}
+
+function canDropFolder(target) {
+  const source = draggedFolder.value;
+  if (!source || folderActionBusy.value) return false;
+  if (!target) return source.can_move_to_root && source.has_parent;
+  return target.can_create_child &&
+    !isSameGroup(target.id, source.parent_id) &&
+    !isSameGroup(target.id, source.id) &&
+    !ancestors(target).some((parent) => isSameGroup(parent.id, source.id));
+}
+
+function handleFolderDragOver(event, target) {
+  if (!canDropFolder(target)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  highlightedDestination.value = String(target?.id ?? '');
+}
+
+function handleFolderDrop(event, target) {
+  if (!canDropFolder(target)) return;
+  event.preventDefault();
+  openFolderAction('move', draggedFolder.value, String(target?.id ?? ''));
+  endFolderDrag();
+  saveFolderAction();
+}
+
+async function saveFolderAction() {
+  const action = folderAction.value;
+  if (!action || folderActionBusy.value) return;
+  const { kind, group, company } = action;
+  if (folderActionValue.value === undefined) return;
+  const value = folderActionValue.value.trim();
+  if (company !== props.selectedCompany) return;
+  if (kind !== 'move' && !value) {
+    folderActionError.value = '폴더 이름을 입력하세요.';
+    return;
+  }
+  if (kind === 'move' && value === (group.parent_id == null && group.has_parent ? undefined : String(group.parent_id ?? ''))) {
+    folderAction.value = null;
+    endFolderDrag();
+    return;
+  }
+  folderActionBusy.value = true;
+  folderActionError.value = '';
+  try {
+    const creating = kind === 'child';
+    const body = creating
+      ? { name: value, company, parent_id: group.id }
+      : kind === 'rename' ? { name: value } : { parent_id: value || null };
+    const response = await authFetch(creating ? groupUrl : `${groupUrl}/${group.id}/folder`, {
+      method: creating ? 'POST' : 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      folderActionError.value = response.status === 409
+        ? '폴더 위치가 바뀌었거나 같은 위치에 동일한 이름의 폴더가 있습니다.'
+        : '폴더를 저장하지 못했습니다. 권한과 위치를 확인하세요.';
+      if (response.status === 409 && company === props.selectedCompany) emit('group-created');
+      return;
+    }
+    const updated = await response.json();
+    if (company === props.selectedCompany) {
+      const parent = groupsById.value.get(String(updated.parent_id));
+      if (parent) {
+        expandedIds.value.add(String(parent.id));
+        for (const ancestor of ancestors(parent)) expandedIds.value.add(String(ancestor.id));
+      }
+      emit('group-created');
+      if (creating) selectGroup(updated);
+    }
+    if (folderAction.value === action) folderAction.value = null;
+  } catch {
+    folderActionError.value = '폴더를 저장하지 못했습니다. 다시 시도하세요.';
+  } finally {
+    folderActionBusy.value = false;
+  }
+}
+
+const childrenByParent = computed(() => {
+  const children = new Map();
+  for (const group of groups.value) {
+    const parentId = String(group.parent_id);
+    const key = groupsById.value.has(parentId) ? parentId : null;
+    if (!children.has(key)) children.set(key, []);
+    children.get(key).push(group);
+  }
+  return children;
+});
+
+function toggleFolder(id) {
+  const key = String(id);
+  if (expandedIds.value.has(key)) expandedIds.value.delete(key);
+  else expandedIds.value.add(key);
+}
+
+const selectedGroupName = computed(() => {
+  const group = groupsById.value.get(String(props.selectedGroup));
+  return group ? folderPath(group) : '';
+});
+
+function treeRows(includeCollapsed = false) {
+  const rows = [];
+  function collect(parentId, depth) {
+    for (const group of childrenByParent.value.get(parentId) || []) {
+      const key = String(group.id);
+      rows.push({ ...group, depth, hasChildren: childrenByParent.value.has(key) });
+      if (includeCollapsed || expandedIds.value.has(key)) collect(key, depth + 1);
+    }
+  }
+  collect(null, 0);
+  return rows;
+}
 
 const filteredGroups = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
-  if (!query) return groups.value;
-
-  return groups.value.filter((group) => group.name.toLowerCase().includes(query));
+  if (!query) return treeRows();
+  return groups.value.filter((group) => folderPath(group).toLowerCase().includes(query));
 });
 
 const recentGroups = computed(() => {
@@ -138,13 +295,15 @@ function selectCompany(company) {
 }
 
 function selectGroup(group) {
+  for (const parent of ancestors(group)) expandedIds.value.add(String(parent.id));
   emit('update:selectedGroup', group.id);
   rememberGroup(group.id);
 }
 
 function selectFileSearchGroup(group) {
-  emit('update:selectedGroup', group.groupId);
-  rememberGroup(group.groupId);
+  const folder = groupsById.value.get(String(group.groupId));
+  if (!folder) return;
+  selectGroup(folder);
   emit('file-search-group-selected', {
     groupId: group.groupId,
     query: searchQuery.value.trim(),
@@ -162,7 +321,11 @@ function handleSearchInput(event) {
 
 async function createGroup() {
   const name = newGroupName.value.trim();
-  if (!name || !props.selectedCompany || isCreating.value) return;
+  if (!props.selectedCompany || isCreating.value) return;
+  if (!name) {
+    toast.warning('폴더 이름을 입력하세요.');
+    return;
+  }
 
   isCreating.value = true;
   try {
@@ -243,6 +406,9 @@ watch(
   () => {
     updateSearchQuery('');
     newGroupName.value = '';
+    expandedIds.value.clear();
+    folderAction.value = null;
+    endFolderDrag();
   },
 );
 </script>
@@ -311,7 +477,7 @@ watch(
             type="button"
             :disabled="!selectedCompany || !newGroupName.trim() || isCreating"
             class="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-            title="새 폴더 추가"
+            title="최상위 폴더 추가"
             @click="createGroup"
           >
             <Plus class="h-4 w-4" />
@@ -339,7 +505,7 @@ watch(
             @click="selectGroup(group)"
           >
             <Folder class="h-4 w-4 shrink-0" :class="isSameGroup(selectedGroup, group.id) ? 'text-blue-500' : 'text-gray-400'" />
-            <span class="truncate">{{ group.name }}</span>
+            <span class="truncate">{{ folderPath(group) }}</span>
             <span
               v-if="hasUnreadChanges(group.id)"
               class="h-2 w-2 shrink-0 rounded-full bg-blue-500"
@@ -377,7 +543,9 @@ watch(
             >
               <FileText class="mt-0.5 h-4 w-4 shrink-0" :class="isSameGroup(selectedGroup, group.groupId) ? 'text-blue-500' : 'text-gray-400'" />
               <span class="min-w-0 flex-1">
-                <span class="block truncate font-semibold">{{ group.groupName }}</span>
+                <span class="block truncate font-semibold">
+                  {{ groupsById.has(String(group.groupId)) ? folderPath(groupsById.get(String(group.groupId))) : group.groupName }}
+                </span>
                 <span class="block truncate text-xs text-gray-400">
                   {{ group.fileNames.join(', ') }}{{ group.matchCount > group.fileNames.length ? ` 외 ${group.matchCount - group.fileNames.length}건` : '' }}
                 </span>
@@ -399,6 +567,16 @@ watch(
             <span class="text-xs text-gray-400">{{ filteredGroups.length }}</span>
           </div>
 
+          <div
+            v-if="draggedFolder?.can_move_to_root && draggedFolder.has_parent"
+            class="rounded border border-dashed px-3 py-2 text-sm"
+            :class="{ 'bg-blue-100': highlightedDestination === '' }"
+            @dragover="handleFolderDragOver($event, null)"
+            @dragleave="highlightedDestination = null"
+            @drop="handleFolderDrop($event, null)"
+          >
+            회사 최상위
+          </div>
           <div v-if="filteredGroups.length === 0" class="py-8 text-center text-sm text-gray-400">
             폴더가 없습니다.
           </div>
@@ -408,19 +586,43 @@ watch(
               v-for="group in filteredGroups"
               :key="group.id"
               class="group flex items-center rounded-md transition-colors"
-              :class="isSameGroup(selectedGroup, group.id) ? 'bg-blue-50' : 'hover:bg-gray-100'"
+              :style="{ paddingInlineStart: `${Math.min(group.depth || 0, 6) * 10}px` }"
+              :class="[
+                isSameGroup(selectedGroup, group.id) ? 'bg-blue-50' : 'hover:bg-gray-100',
+                { 'ring-2 ring-inset ring-blue-500': highlightedDestination === String(group.id) },
+              ]"
+              @dragover="handleFolderDragOver($event, group)"
+              @dragleave="!$event.currentTarget.contains($event.relatedTarget) && (highlightedDestination = null)"
+              @drop="handleFolderDrop($event, group)"
             >
               <button
+                v-if="group.hasChildren"
                 type="button"
-                class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm"
+                class="ml-1 shrink-0 rounded p-1 hover:bg-gray-200"
+                :aria-expanded="expandedIds.has(String(group.id))"
+                :aria-label="`${group.name} 하위 폴더 펼치기 또는 접기`"
+                @click="toggleFolder(group.id)"
+              >
+                <ChevronRight
+                  class="h-4 w-4"
+                  :class="{ 'rotate-90': expandedIds.has(String(group.id)) }"
+                />
+              </button>
+              <button
+                type="button"
+                class="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left text-sm"
+                :title="folderPath(group)"
                 :class="isSameGroup(selectedGroup, group.id) ? 'font-semibold text-blue-700' : 'text-gray-600'"
                 @click="selectGroup(group)"
+                :draggable="Boolean(group.can_manage)"
+                @dragstart="group.can_manage && startFolderDrag($event, group)"
+                @dragend="endFolderDrag"
               >
                 <Folder
                   class="h-4 w-4 shrink-0"
                   :class="isSameGroup(selectedGroup, group.id) ? 'text-blue-500' : 'text-gray-400'"
                 />
-                <span class="truncate">{{ group.name }}</span>
+                <span class="truncate">{{ searchQuery ? folderPath(group) : group.name }}</span>
                 <span
                   v-if="hasUnreadChanges(group.id)"
                   class="h-2 w-2 shrink-0 rounded-full bg-blue-500"
@@ -428,23 +630,40 @@ watch(
                 ></span>
               </button>
 
-              <div
-                class="mr-2 flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100"
-                :class="{ 'opacity-100': isSameGroup(selectedGroup, group.id) }"
-                @click.stop
+              <button
+                type="button"
+                class="mr-1 shrink-0 rounded p-1 text-gray-500 hover:bg-gray-200 focus-visible:bg-gray-200"
+                :aria-label="`${group.name} 더보기`"
+                :popovertarget="`folder-menu-${group.id}`"
               >
-                <UserAuth
-                  :groupId="group.id"
-                  :groupName="group.name"
-                  :company="selectedCompany"
-                />
-                <GroupDelete
-                  :groupId="group.id"
-                  :groupName="group.name"
-                  :company="selectedCompany"
-                  @group-deleted="handleGroupDeleted"
-                />
-              </div>
+                <Ellipsis class="size-4" aria-hidden="true" />
+              </button>
+
+              <UserAuth :groupId="group.id" :groupName="group.name" :company="selectedCompany" v-slot="{ open: openPermissions }">
+                <GroupDelete :groupId="group.id" :groupName="group.name" :company="selectedCompany" @group-deleted="handleGroupDeleted" v-slot="{ open: openDelete }">
+                  <div
+                    :id="`folder-menu-${group.id}`"
+                    popover
+                    class="folder-menu w-44 rounded-md border border-gray-200 bg-white p-1 text-sm text-gray-700 shadow-lg"
+                  >
+                    <button v-if="group.can_create_child" type="button" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openFolderAction('child', group)">
+                      <FolderPlus aria-hidden="true" /> 하위 폴더 추가
+                    </button>
+                    <button v-if="group.can_manage" type="button" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openFolderAction('rename', group)">
+                      <Pencil aria-hidden="true" /> 이름 변경
+                    </button>
+                    <button v-if="group.can_manage" type="button" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openFolderAction('move', group, group.parent_id == null && group.has_parent ? undefined : String(group.parent_id ?? ''))">
+                      <FolderInput aria-hidden="true" /> 이동
+                    </button>
+                    <button type="button" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openPermissions">
+                      <UserPlus aria-hidden="true" /> 권한 수정
+                    </button>
+                    <button type="button" class="text-red-700" :popovertarget="`folder-menu-${group.id}`" popovertargetaction="hide" @click="openDelete">
+                      <Trash2 aria-hidden="true" /> 삭제
+                    </button>
+                  </div>
+                </GroupDelete>
+              </UserAuth>
             </div>
           </div>
         </section>
@@ -456,6 +675,40 @@ watch(
       </div>
     </div>
 
+    <form
+      v-if="folderAction"
+      class="border-t border-gray-200 p-3"
+      @submit.prevent="saveFolderAction"
+      @keydown.esc.prevent="!folderActionBusy && (folderAction = null)"
+    >
+      <label class="block text-sm font-semibold" for="folder-action-value">
+        {{ { child: '하위 폴더 이름', rename: '새 폴더 이름', move: '이동할 위치' }[folderAction.kind] }}
+      </label>
+      <p class="truncate text-xs text-gray-500">{{ folderPath(folderAction.group) }}</p>
+      <select
+        v-if="folderAction.kind === 'move'"
+        id="folder-action-value"
+        v-model="folderActionValue"
+        class="my-2 w-full rounded border p-1 text-sm"
+        :disabled="folderActionBusy"
+      >
+        <option :value="undefined" disabled>이동할 위치를 선택하세요</option>
+        <option value="" :disabled="!folderAction.group.can_move_to_root">회사 최상위</option>
+        <option v-for="target in moveTargets" :key="target.id" :value="String(target.id)">
+          {{ '　'.repeat(target.depth) }}{{ target.name }}
+        </option>
+      </select>
+      <input v-else id="folder-action-value" v-model="folderActionValue" class="my-2 w-full rounded border p-1 text-sm" :disabled="folderActionBusy" />
+      <p v-if="movePath" class="truncate text-xs text-gray-500">{{ movePath }}</p>
+      <p v-if="folderActionError" role="alert" class="text-xs text-red-700">{{ folderActionError }}</p>
+      <div class="flex justify-end gap-2 text-sm">
+        <button type="button" :disabled="folderActionBusy" @click="folderAction = null">취소</button>
+        <button type="submit" class="rounded bg-blue-700 px-3 py-1 text-white" :disabled="folderActionBusy">
+          {{ folderAction.kind === 'move' ? '이동' : '저장' }}
+        </button>
+      </div>
+    </form>
+
     <div
       class="absolute top-0 right-0 bottom-0 z-20 w-1.5 cursor-col-resize transition-colors hover:bg-blue-400 active:bg-blue-500"
       title="사이드바 크기 조절"
@@ -463,3 +716,31 @@ watch(
     ></div>
   </aside>
 </template>
+
+<style scoped>
+.folder-menu {
+  inset: auto;
+  margin: 0;
+  position-area: block-end span-inline-start;
+  position-try-fallbacks: flip-block, flip-inline;
+}
+
+.folder-menu button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: 0.25rem;
+  padding: 0.375rem 0.5rem;
+}
+
+.folder-menu button:is(:hover, :focus-visible) {
+  background: var(--color-gray-100);
+}
+
+.folder-menu svg {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+}
+</style>

@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { authFetch } from '@/utils/authFetch';
 
 export const groupOptions = ref([]);
+export const groupRecords = ref([]);
 export const groupNameToEnum = ref({});
 export const groupIdToName = ref({}); // 추가된 부분
 export const groupNameToId = ref({}); // 추가된 부분
@@ -16,11 +17,17 @@ export async function loadAccessibleCompanyOptions() {
   return response.json();
 }
 
+let latestGroupRequest = 0;
+
 export async function loadGroupOptions(company = 'BAEKSUNG') {
+  const request = ++latestGroupRequest;
   try {
     const res = await authFetch(`${groupUrl}?company=${company}`);
+    if (!res.ok) throw new Error(`Group request failed: ${res.status}`);
     const fetchedGroups = await res.json();
+    if (request !== latestGroupRequest) return;
 
+    groupRecords.value = fetchedGroups;
     groupOptions.value = fetchedGroups.map((group) => group.name);
 
     groupNameToEnum.value = fetchedGroups.reduce((acc, group) => {
