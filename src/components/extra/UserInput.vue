@@ -36,7 +36,7 @@
                 ? 'border-blue-500 bg-blue-50 text-blue-700'
                 : 'border-gray-300 bg-white text-gray-500 hover:border-blue-400 hover:bg-blue-50',
             ]"
-            title="문서, 이미지, 엑셀, 한글 파일을 드래그하거나 클릭해서 선택"
+            title="문서, 이미지, 엑셀, 한글, 압축파일을 드래그하거나 클릭해서 선택"
             :disabled="isUploading"
             @click="openFilePicker"
           >
@@ -133,6 +133,7 @@ import { authFetch } from '../../utils/authFetch';
 import { useToast } from 'vue-toastification';
 import { useTypeStore } from '@/stores/useTypeStore';
 import { getRoleFromLocalStorage } from '@/utils/token';
+import { ARCHIVE_EXTENSIONS } from './archiveFileTypes';
 
 const roles = ref(getRoleFromLocalStorage() || []);
 
@@ -159,6 +160,7 @@ const ACCEPTED_EXTENSIONS = new Set([
   'txt',
   'hwp',
   'hwpx',
+  ...ARCHIVE_EXTENSIONS,
 ]);
 const ACCEPT_ATTRIBUTE = [...ACCEPTED_EXTENSIONS].map((extension) => `.${extension}`).join(',');
 
@@ -219,7 +221,7 @@ function addFiles(fileList) {
   });
 
   if (validFiles.length !== incomingFiles.length) {
-    toast.warning('PDF, Word, PowerPoint, 이미지, 엑셀, 텍스트, 한글 파일만 업로드할 수 있습니다.');
+    toast.warning('문서, 이미지, 엑셀, 한글, 압축파일(ZIP, 7Z, RAR)만 업로드할 수 있습니다.');
   }
 
   files.value = [...files.value, ...validFiles];

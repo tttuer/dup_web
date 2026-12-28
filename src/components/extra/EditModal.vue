@@ -36,7 +36,7 @@
         <label class="block text-sm font-medium">새 첨부파일 (선택 시 기존 파일 대체)</label>
         <input
           type="file"
-          accept="application/pdf"
+          :accept="`application/pdf,${ARCHIVE_ACCEPT}`"
           class="mt-1 w-full cursor-pointer border pt-1 pb-1"
           @change="handleFileChange"
         />
@@ -95,6 +95,7 @@ import { reactive, watch, ref } from 'vue';
 import Flatpickr from 'vue-flatpickr-component';
 import { useCurrencyFormatter } from '@/utils/currencyFormatter';
 import { getRoleFromLocalStorage } from '@/utils/token';
+import { ARCHIVE_ACCEPT } from './archiveFileTypes';
 
 const roles = ref(getRoleFromLocalStorage());
 const { formatted, formatCurrency } = useCurrencyFormatter();
